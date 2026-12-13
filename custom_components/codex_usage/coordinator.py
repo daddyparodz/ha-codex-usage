@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import os
+import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -129,9 +131,29 @@ class CodexUsageCoordinator(DataUpdateCoordinator[dict]):
 
     async def _async_write_auth_json(self, auth_path: Path, payload: dict) -> None:
         def _write() -> None:
-            auth_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+            target = auth_path.resolve()
+            temporary: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    encoding="utf-8",
+                    dir=target.parent,
+                    prefix=f".{target.name}.",
+                    delete=False,
+                ) as stream:
+                    temporary = Path(stream.name)
+                    stream.write(json.dumps(payload, indent=2) + "\n")
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temporary, target)
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
 
-        await self.hass.async_add_executor_job(_write)
+        try:
+            await self.hass.async_add_executor_job(_write)
+        except OSError as err:
+            raise UpdateFailed("Codex credential save failed") from err
 
     async def _async_refresh_token(self, refresh_token: str, refresh_url: str) -> dict:
         payload = {
