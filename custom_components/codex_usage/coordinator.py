@@ -279,35 +279,33 @@ class CodexUsageCoordinator(DataUpdateCoordinator[dict]):
             else RESET_CREDITS_SCAN_INTERVAL
         )
         error: str | None = None
+        normalized = None
 
         if self._reset_credits_payload is None or cache_age >= RESET_CREDITS_SCAN_INTERVAL:
             try:
-                self._reset_credits_payload = await self._async_fetch_reset_credits(
-                    token, account_id
-                )
+                payload = await self._async_fetch_reset_credits(token, account_id)
+                normalized = normalize_reset_credits(payload, now)
+                # Record only a validated response as the last successful observation.
+                self._reset_credits_payload = payload
                 self._reset_credits_last_fetch = now
-            except (UpdateFailed, ValueError) as err:
-                error = str(err)
+            except (UpdateFailed, ValueError, TimeoutError) as err:
+                error = str(err) or "Banked-reset refresh failed"
                 _LOGGER.warning("Unable to refresh Codex banked resets: %s", err)
 
-        if self._reset_credits_payload is None:
-            return {
-                "reset_credits_available": None,
-                "reset_credits": [],
-                "reset_credits_next_expiration": None,
-                "reset_credits_last_update": None,
-                "reset_credits_error": error,
-            }
+        if error is None and normalized is None and self._reset_credits_payload is not None:
+            try:
+                normalized = normalize_reset_credits(self._reset_credits_payload, now)
+            except ValueError as err:
+                error = str(err)
 
-        try:
-            normalized = normalize_reset_credits(self._reset_credits_payload, now)
-        except ValueError as err:
+        if normalized is None:
+            # Unknown is distinct from a confirmed zero. Never re-publish stale
+            # reset counts or calendar events after a failed scheduled refresh.
             normalized = {
                 "reset_credits_available": None,
                 "reset_credits": [],
                 "reset_credits_next_expiration": None,
             }
-            error = str(err)
 
         normalized["reset_credits_last_update"] = (
             self._reset_credits_last_fetch.isoformat()
@@ -354,7 +352,22 @@ class CodexUsageCoordinator(DataUpdateCoordinator[dict]):
         except ClientError as err:
             raise UpdateFailed(f"Network error: {err}") from err
 
+        if not isinstance(raw, dict):
+            raise UpdateFailed("The Codex usage API returned an unexpected response")
         rate = raw.get("rate_limit") or raw.get("rateLimits") or {}
+        if not isinstance(rate, dict):
+            rate = {}
+        limit_status = raw.get("rate_limit_reached_type", raw.get("rateLimitReachedType"))
+        if isinstance(limit_status, dict):
+            limit_status = limit_status.get("kind")
+        if not isinstance(limit_status, str) or not limit_status.strip():
+            reached = rate.get("limit_reached", rate.get("limitReached"))
+            if reached is True:
+                limit_status = "LIMIT_REACHED"
+            elif reached is False and rate.get("allowed") is not False:
+                limit_status = "OK"
+            else:
+                limit_status = None
         primary, secondary = classify_rate_limit_windows(rate)
 
         p_used = window_used_percent(primary)
@@ -380,12 +393,7 @@ class CodexUsageCoordinator(DataUpdateCoordinator[dict]):
             ),
             "weekly_reset_epoch": weekly_reset_epoch,
             "credits_balance": (raw.get("credits") or {}).get("balance"),
-            "rate_limit_reached_type": (
-                (raw.get("rate_limit_reached_type") or {}).get("kind")
-                if isinstance(raw.get("rate_limit_reached_type"), dict)
-                else raw.get("rate_limit_reached_type")
-            )
-            or "OK",
+            "rate_limit_reached_type": limit_status,
             "last_update": datetime.now(tz=UTC).isoformat(),
         }
         normalized.update(await self._async_get_reset_credits(token, account_id))
