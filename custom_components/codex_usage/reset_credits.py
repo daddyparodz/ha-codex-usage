@@ -34,6 +34,9 @@ def normalize_reset_credits(payload: object, now: datetime | None = None) -> dic
 
     raw_credits = payload.get("credits")
     if raw_credits is None:
+        count = payload.get("available_count")
+        if type(count) is not int or count < 0:
+            raise ValueError("The banked-reset API omitted reset count and list")
         raw_credits = []
     if not isinstance(raw_credits, list):
         raise ValueError("The banked-reset API returned an unexpected resets value")
