@@ -59,7 +59,9 @@ class CodexResetCreditsCalendar(
 
     @property
     def available(self) -> bool:
-        return super().available and (self.coordinator.data or {}).get("reset_credits_available") is not None
+        return super().available and (
+            (self.coordinator.data or {}).get("reset_credits_available") is not None
+        )
 
     @property
     def _events(self) -> list[CalendarEvent]:
